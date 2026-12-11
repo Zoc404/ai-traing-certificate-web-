@@ -1,1 +1,0 @@
-# ai-traing-certificate-web-
