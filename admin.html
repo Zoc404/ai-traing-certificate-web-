@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Certificate Admin (local)</title>
+<style>
+:root{--bg:#0a0e14;--card:#121821;--bd:#223042;--tx:#e6edf3;--mu:#8b98a8;--ac:#4fd1c5;--er:#f87171}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:28px 16px 60px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px;margin-top:16px}
+input{background:var(--bg);border:1px solid var(--bd);color:var(--tx);padding:9px 11px;border-radius:8px;font:inherit}
+input:focus{outline:none;border-color:var(--ac)}
+.btn{background:var(--ac);color:#05201d;border:0;padding:9px 14px;border-radius:8px;font-weight:600;cursor:pointer}
+.btn.ghost{background:none;color:var(--tx);border:1px solid var(--bd)}
+.btn.sm{padding:5px 10px;font-size:13px}.btn.red{background:none;color:var(--er);border:1px solid #5b2a2a}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-bottom:10px}
+.msg{font-size:14px;min-height:1em;margin:10px 0 0}.msg.ok{color:var(--ac)}.msg.err{color:var(--er)}
+.tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--bd);white-space:nowrap}th{color:var(--mu);font-weight:500}
+.mu{color:var(--mu)}.hide{display:none}label.btn input{display:none}
+</style>
+<script crossorigin="anonymous" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+</head>
+<body>
+<main class="wrap">
+  <h1>Certificate admin</h1>
+  <p class="mu">Keep this file on your laptop only. Do not upload it to GitHub.</p>
+
+  <section id="login" class="card" style="max-width:380px">
+    <div class="row" style="flex-direction:column;align-items:stretch">
+      <input id="em" type="email" placeholder="Admin email"><input id="pw" type="password" placeholder="Password">
+      <button id="go" class="btn">Log in</button>
+    </div><p id="lmsg" class="msg"></p>
+  </section>
+
+  <section id="panel" class="hide">
+    <div class="row" style="justify-content:space-between;margin-top:16px">
+      <span id="count" class="mu"></span>
+      <div class="row">
+        <button id="add" class="btn">+ Add</button>
+        <label class="btn ghost">Import CSV<input id="csv" type="file" accept=".csv"></label>
+        <button id="exp" class="btn ghost">Export CSV</button>
+        <button id="lo" class="btn ghost">Log out</button>
+      </div>
+    </div>
+    <div id="form" class="card hide">
+      <div class="grid">
+        <input id="fName" placeholder="Full name"><input id="fEmail" placeholder="Email">
+        <input id="fCourse" placeholder="Course / training"><input id="fDate" type="date">
+        <input id="fCert" placeholder="Certificate ID (blank = auto)">
+      </div>
+      <div class="row"><button id="save" class="btn">Save</button><button id="cancel" class="btn ghost">Cancel</button></div>
+    </div>
+    <p id="msg" class="msg"></p>
+    <div class="card">
+      <input id="q" placeholder="Search name, email or certificate ID" style="width:100%;margin-bottom:10px">
+      <div class="tw"><table><thead><tr><th>Name</th><th>Email</th><th>Course</th><th>Date</th><th>Cert ID</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const SUPABASE_URL = "PASTE_PROJECT_URL";
+const SUPABASE_ANON_KEY = "PASTE_ANON_KEY";   // same anon key as the website, NEVER service_role
+const TRAINER = "Tek Raj Joshi";
+
+if (typeof supabase === "undefined") { alert("Supabase library did not load. Check your internet connection."); throw new Error("supabase-js not loaded"); }
+if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(SUPABASE_URL) || SUPABASE_ANON_KEY.startsWith("PASTE")) { alert("Paste your Supabase Project URL and anon key at the top of this file first."); throw new Error("Supabase URL/key not set"); }
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+let rows = [], editId = null;
+const msg = (id, t, ok) => { $(id).textContent = t; $(id).className = "msg " + (ok ? "ok" : "err"); };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+$("go").onclick = async () => {
+  const { error } = await sb.auth.signInWithPassword({ email: $("em").value.trim(), password: $("pw").value });
+  if (error) return msg("lmsg", error.message);
+  enter();
+};
+async function enter() {
+  const { data: { session } } = await sb.auth.getSession(); if (!session) return;
+  const { data: ok } = await sb.rpc("is_admin");
+  if (!ok) { await sb.auth.signOut(); return msg("lmsg", "This account is not an admin."); }
+  $("login").classList.add("hide"); $("panel").classList.remove("hide"); load();
+}
+$("lo").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+
+async function load() {
+  const { data, error } = await sb.from("certificates").select("*").order("created_at", { ascending: false });
+  if (error) return msg("msg", error.message);
+  rows = data; render();
+}
+function render() {
+  const q = $("q").value.toLowerCase();
+  const f = rows.filter(r => !q || (r.name + " " + r.email + " " + r.cert_id).toLowerCase().includes(q));
+  $("count").textContent = rows.length + " certificates";
+  $("tb").innerHTML = f.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.email)}</td><td>${esc(r.course)}</td><td>${esc(r.issued_on)}</td><td>${esc(r.cert_id)}</td>
+    <td class="row"><button class="btn ghost sm" onclick="edit('${r.id}')">Edit</button><button class="btn ghost sm" onclick="pdf(rows.find(x=>x.id=='${r.id}'))">PDF</button><button class="btn red sm" onclick="del('${r.id}')">Delete</button></td></tr>`).join("");
+}
+$("q").oninput = render;
+
+function openForm(r) {
+  editId = r ? r.id : null; $("form").classList.remove("hide");
+  $("fName").value = r?.name || ""; $("fEmail").value = r?.email || ""; $("fCourse").value = r?.course || "";
+  $("fDate").value = r?.issued_on || new Date().toISOString().slice(0, 10); $("fCert").value = r?.cert_id || "";
+}
+$("add").onclick = () => openForm(null);
+$("cancel").onclick = () => $("form").classList.add("hide");
+window.edit = id => openForm(rows.find(r => r.id == id));
+$("save").onclick = async () => {
+  const p = { name: $("fName").value.trim(), email: $("fEmail").value.trim().toLowerCase(), course: $("fCourse").value.trim(), issued_on: $("fDate").value || null };
+  if ($("fCert").value.trim()) p.cert_id = $("fCert").value.trim();
+  if (!p.name || !p.email) return msg("msg", "Name and email are required.");
+  const { error } = editId ? await sb.from("certificates").update(p).eq("id", editId) : await sb.from("certificates").insert(p);
+  if (error) return msg("msg", error.message);
+  $("form").classList.add("hide"); msg("msg", "Saved.", true); load();
+};
+window.del = async id => {
+  const r = rows.find(x => x.id == id);
+  if (!confirm("Delete certificate of " + r.name + "?")) return;
+  const { error } = await sb.from("certificates").delete().eq("id", id);
+  if (error) return msg("msg", error.message); msg("msg", "Deleted.", true); load();
+};
+
+function parseCSV(t) {
+  const R = []; let r = [], f = "", q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c == '"') { if (t[i + 1] == '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c == '"') q = true; else if (c == ",") { r.push(f); f = ""; }
+    else if (c == "\n" || c == "\r") { if (c == "\r" && t[i + 1] == "\n") i++; r.push(f); f = ""; if (r.some(x => x.trim())) R.push(r); r = []; }
+    else f += c;
+  }
+  r.push(f); if (r.some(x => x.trim())) R.push(r); return R;
+}
+$("csv").onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  const R = parseCSV(await file.text());
+  const map = { name: "name", fullname: "name", email: "email", course: "course", training: "course", date: "issued_on", issuedon: "issued_on", certid: "cert_id", certificateid: "cert_id" };
+  const H = R.shift().map(h => map[h.toLowerCase().replace(/[^a-z]/g, "")]);
+  const items = R.map(r => { const o = {}; H.forEach((h, i) => { if (h && r[i]?.trim()) o[h] = r[i].trim(); }); if (o.email) o.email = o.email.toLowerCase(); return o; }).filter(o => o.name && o.email);
+  for (let i = 0; i < items.length; i += 500) {
+    const { error } = await sb.from("certificates").insert(items.slice(i, i + 500));
+    if (error) return msg("msg", "Import stopped: " + error.message);
+  }
+  msg("msg", items.length + " imported.", true); e.target.value = ""; load();
+};
+$("exp").onclick = () => {
+  const q = s => '"' + String(s ?? "").replace(/"/g, '""') + '"';
+  const csv = "Name,Email,Course,Date,CertID\n" + rows.map(r => [r.name, r.email, r.course, r.issued_on, r.cert_id].map(q).join(",")).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = "certificates_backup_" + new Date().toISOString().slice(0, 10) + ".csv"; a.click();
+};
+
+function pdf(c) {
+  const d = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" }), W = 148.5;
+  d.setFillColor(10, 14, 20); d.rect(0, 0, 297, 210, "F");
+  d.setDrawColor(79, 209, 197); d.setLineWidth(1.2); d.rect(10, 10, 277, 190); d.setLineWidth(.3); d.rect(14, 14, 269, 182);
+  d.setTextColor(79, 209, 197); d.setFontSize(15); d.text("CERTIFICATE OF COMPLETION", W, 46, { align: "center" });
+  d.setTextColor(230, 237, 243); d.setFontSize(12); d.text("This is to certify that", W, 68, { align: "center" });
+  d.setFont("helvetica", "bold"); d.setFontSize(32); d.text(c.name, W, 90, { align: "center" });
+  d.setFont("helvetica", "normal"); d.setFontSize(13); d.text("has successfully completed the training", W, 108, { align: "center" });
+  d.setFontSize(19); d.text(c.course || "", W, 122, { align: "center" });
+  d.setDrawColor(139, 152, 168); d.line(W - 35, 163, W + 35, 163);
+  d.setFontSize(12); d.text(TRAINER, W, 170, { align: "center" });
+  d.setFontSize(10); d.setTextColor(139, 152, 168); d.text("Trainer", W, 176, { align: "center" });
+  d.text("Date: " + (c.issued_on || ""), 30, 185); d.text("Certificate ID: " + c.cert_id, 267, 185, { align: "right" });
+  d.save((c.name + "_certificate.pdf").replace(/\s+/g, "_"));
+}
+enter();
+</script>
+</body>
+</html>
